@@ -59,6 +59,49 @@ pub struct Stream {
     pub tolerates_reorder: bool,
     /// The largest payload the stream emits, in bytes; zero is the Core's default, 1 MiB.
     pub max_frame: u64,
+    /// Makes the stream a kind rather than a stream: its members, `<id>.<key>`, are offered while the unit
+    /// runs, with [`Unit::offer`], and each is started and emitted on as any stream.
+    pub family: bool,
+    /// How many members a family may have offered at once; zero is the Core's default, 8.
+    pub instances: u32,
+    /// What the data is, as a media type: printable ASCII, at most 64 bytes. The Core carries it to
+    /// clients and never reads it.
+    pub label: String,
+    /// Has the Core stop the stream, or a family's member, when it flows with nobody receiving it.
+    pub stops_unwatched: bool,
+}
+
+/// A member of a family the unit offered: `stream` is `<family>.<key>`, the name it is started and
+/// emitted on by.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Offered {
+    pub stream: String,
+    pub family: String,
+    pub key: String,
+    pub max_frame: u64,
+    pub label: String,
+}
+
+/// What an offer may narrow: a largest frame no larger than the family's, and a label of its own. Zero
+/// values keep the family's.
+#[derive(Debug, Clone, Default)]
+pub struct Offer {
+    pub max_frame: u64,
+    pub label: String,
+}
+
+const KEY_WIDTH: usize = 16;
+const LABEL_CEILING: usize = 64;
+
+fn key_ok(key: &str) -> bool {
+    (1..=KEY_WIDTH).contains(&key.len())
+        && key
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+fn label_ok(label: &str) -> bool {
+    label.len() <= LABEL_CEILING && label.bytes().all(|c| (0x20..=0x7e).contains(&c))
 }
 
 /// What an operator may grant, governing exactly one object.
@@ -110,6 +153,18 @@ impl Declaration {
                 }
                 if s.max_frame > 0 {
                     let _ = writeln!(m, "    max_frame: {}", s.max_frame);
+                }
+                if s.family {
+                    m.push_str("    family: true\n");
+                }
+                if s.instances > 0 {
+                    let _ = writeln!(m, "    instances: {}", s.instances);
+                }
+                if !s.label.is_empty() {
+                    let _ = writeln!(m, "    label: {}", scalar(&s.label));
+                }
+                if s.stops_unwatched {
+                    m.push_str("    stops_unwatched: true\n");
                 }
             }
         }
@@ -329,6 +384,8 @@ struct State {
     ended: bool,
     closing: bool,
     active: HashMap<String, Arc<tokio::sync::Mutex<Emitting>>>,
+    /// The members offered and not withdrawn, by stream identifier.
+    offered: BTreeMap<String, Offered>,
 }
 
 /// One activated stream: the library's connection to its transport, and the next sequence.
@@ -522,6 +579,8 @@ pub struct Unit {
     admission: Admission,
     events: tokio::sync::Mutex<mpsc::UnboundedReceiver<Event>>,
     shared: Arc<Shared>,
+    /// The declaration's families, by identifier: what an offer is checked against.
+    families: HashMap<String, Stream>,
     _socket: UnixListener,
 }
 
@@ -571,6 +630,8 @@ pub async fn start_with(
             language: "rust".into(),
             sdk_line: SDK_LINE.into(),
             declared: Some(d.surface()),
+            // This library offers a family's members, so a Manifest may declare a family.
+            families: true,
             // This library writes the shared ring, so a stream of it that tolerates loss may be carried there.
             transports: vec![
                 pb::control::activate::Transport::SharedObject as i32,
@@ -602,6 +663,7 @@ pub async fn start_with(
             ended: false,
             closing: false,
             active: HashMap::new(),
+            offered: BTreeMap::new(),
         }),
         health: Mutex::new(None),
     });
@@ -633,6 +695,12 @@ pub async fn start_with(
         },
         events: tokio::sync::Mutex::new(events),
         shared,
+        families: d
+            .streams
+            .iter()
+            .filter(|s| s.family)
+            .map(|s| (s.id.clone(), s.clone()))
+            .collect(),
         _socket: socket,
     })
 }
@@ -915,6 +983,146 @@ impl Unit {
         let mut last = self.shared.health.lock().unwrap();
         *last = Some(report.clone());
         self.shared.send(Payload::Health(report))
+    }
+
+    /// Makes a member of one of the unit's families: `<family>.<key>`, which a client may then start, and
+    /// which is emitted on as any stream once the Core activates it. It is checked here as the Core checks
+    /// it, in the same order, and refused with the Core's code; the Core checks it again.
+    pub async fn offer(&self, family: &str, key: &str, o: Offer) -> Result<Offered, Error> {
+        let refused = |code: &str, message: String| Err(Error::refusal(code, message));
+        let member = format!("{family}.{key}");
+        let Some(f) = self.families.get(family) else {
+            return refused(
+                "scope.undeclared",
+                format!("the Plugin declares no family {family}"),
+            );
+        };
+        if !self.admission.granted.streams.iter().any(|s| s == family) {
+            return refused(
+                "scope.withheld",
+                format!("the family {family} is declared and not granted"),
+            );
+        }
+        if !key_ok(key) {
+            return refused(
+                "stream.member.key",
+                format!("the key {key:?} is not [a-z0-9-], 1 to {KEY_WIDTH} bytes"),
+            );
+        }
+        let instances = if f.instances == 0 { 8 } else { f.instances } as usize;
+        let max_frame = if f.max_frame == 0 {
+            1 << 20
+        } else {
+            f.max_frame
+        };
+        let offered = Offered {
+            stream: member.clone(),
+            family: family.into(),
+            key: key.into(),
+            max_frame: if o.max_frame > 0 {
+                o.max_frame
+            } else {
+                max_frame
+            },
+            label: if o.label.is_empty() {
+                f.label.clone()
+            } else {
+                o.label.clone()
+            },
+        };
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            if state.offered.contains_key(&member) {
+                return refused(
+                    "stream.member.offered",
+                    format!("the member {member} is already offered"),
+                );
+            }
+            if state
+                .offered
+                .values()
+                .filter(|m| m.family == family)
+                .count()
+                >= instances
+            {
+                return refused(
+                    "stream.family.full",
+                    format!("the family {family} already has its {instances} members"),
+                );
+            }
+            if o.max_frame > max_frame {
+                return refused(
+                    "stream.member.max_frame",
+                    format!(
+                        "the member's largest frame, {} bytes, is above the family's {max_frame}",
+                        o.max_frame
+                    ),
+                );
+            }
+            if !label_ok(&o.label) {
+                return refused(
+                    "stream.member.label",
+                    format!(
+                        "the label {:?} is not printable ASCII of at most {LABEL_CEILING} bytes",
+                        o.label
+                    ),
+                );
+            }
+            state.offered.insert(member.clone(), offered.clone());
+        }
+        let sent = self.shared.send(Payload::Session(pb::SessionMessage {
+            kind: Some(pb::session_message::Kind::StreamOffer(
+                pb::session_message::StreamOffer {
+                    family: family.into(),
+                    key: key.into(),
+                    max_frame: o.max_frame,
+                    label: o.label,
+                },
+            )),
+        }));
+        if let Err(e) = sent {
+            self.shared.state.lock().unwrap().offered.remove(&member);
+            return Err(e);
+        }
+        Ok(offered)
+    }
+
+    /// Ends a member the unit offered: the name no longer exists, whatever flowed on it stops, and an
+    /// emission on it is refused as on any stream not active.
+    pub async fn withdraw(&self, family: &str, key: &str) -> Result<(), Error> {
+        let member = format!("{family}.{key}");
+        let offered = {
+            let mut state = self.shared.state.lock().unwrap();
+            // Dropping the connection closes it.
+            state.active.remove(&member);
+            state.offered.remove(&member).is_some()
+        };
+        if !offered {
+            return Err(Error::refusal(
+                "stream.member.unknown",
+                format!("the member {member} is not offered"),
+            ));
+        }
+        self.shared.send(Payload::Session(pb::SessionMessage {
+            kind: Some(pb::session_message::Kind::StreamWithdraw(
+                pb::session_message::StreamWithdraw {
+                    family: family.into(),
+                    key: key.into(),
+                },
+            )),
+        }))
+    }
+
+    /// The members the unit has offered and not withdrawn, in the order of their names.
+    pub fn offers(&self) -> Vec<Offered> {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .offered
+            .values()
+            .cloned()
+            .collect()
     }
 
     /// Sends data on a stream, on the transport its activation named: one data envelope per packet on

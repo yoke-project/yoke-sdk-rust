@@ -330,3 +330,42 @@
 | **Precondition** | a secret's directory holding `value` |
 | **Action** | `rewrite` of it with a new value; then, the directory made unwritable, `rewrite` again |
 | **Expected** | the file holds the new value, mode `0600`, and the directory holds nothing else; the second rewrite fails, where the account cannot write the directory, and the file still holds the first new value |
+
+## yoke-sdk-rust:the-plugin-library.26 — a family is declared, and the library says it offers families
+
+| Field | Value |
+| --- | --- |
+| **Cites** | specs/42.33 · specs/42.35 · arch/50-plugin-surface/02 §The four declared lists · arch/50-plugin-surface/08 §The registration exchange |
+| **Level** | L1 |
+| **Method** | test |
+| **Not applicable in** | — |
+| **Label** | blocking |
+| **Precondition** | a declaration of a family of two members of 4 MiB, labelled `image/jpeg`, that stops unwatched, and of a family saying nothing more |
+| **Action** | generate the Manifest, and the station's, which declares no family; start a unit of the first |
+| **Expected** | the family's entry carries `max_frame`, `family`, `instances`, `label` and `stops_unwatched`, the other `family` alone, and the station's Manifest says none of them; the registration says the library offers families |
+
+## yoke-sdk-rust:the-plugin-library.27 — an offer is checked in the Core's order, and sent
+
+| Field | Value |
+| --- | --- |
+| **Cites** | specs/50.113 · specs/50.114 · arch/50-plugin-surface/07 §A family's members: offered by the unit, started by the Core |
+| **Level** | L1 |
+| **Method** | test |
+| **Not applicable in** | — |
+| **Label** | blocking |
+| **Precondition** | that unit, granted `camera.video` alone, its Session open |
+| **Action** | offer `usb-1-2`; then a member of a family not declared, of `camera.audio`, with the key `USB_1`, `usb-1-2` again, one a byte above the family's frame, one labelled with a tab; then `usb-2` of 1 MiB labelled `video/h264`, and `usb-3` |
+| **Expected** | the first is offered with the family's frame and label; the six are refused `scope.undeclared`, `scope.withheld`, `stream.member.key`, `stream.member.offered`, `stream.member.max_frame` and `stream.member.label`; `usb-2` is offered with its own; `usb-3` is refused `stream.family.full`; the Core is sent the two offers, the first naming no frame and no label; the unit offers both |
+
+## yoke-sdk-rust:the-plugin-library.28 — a withdrawal is sent and ends the member
+
+| Field | Value |
+| --- | --- |
+| **Cites** | specs/50.115 · arch/50-plugin-surface/07 §A family's members: offered by the unit, started by the Core |
+| **Level** | L1 |
+| **Method** | test |
+| **Not applicable in** | — |
+| **Label** | blocking |
+| **Precondition** | that unit, `usb-1` offered, activated by the Core and emitted on |
+| **Action** | withdraw it; emit on it; withdraw it again; offer it again |
+| **Expected** | the Core is sent the withdrawal; the emission is refused `stream.inactive`; the second withdrawal `stream.member.unknown`; the unit offers nothing; the key may be offered again |

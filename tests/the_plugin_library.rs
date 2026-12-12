@@ -221,12 +221,14 @@ fn station() -> Declaration {
                 tolerates_loss: false,
                 tolerates_reorder: false,
                 max_frame: 0,
+                ..Default::default()
             },
             Stream {
                 id: "station.diagnostics".into(),
                 tolerates_loss: true,
                 tolerates_reorder: true,
                 max_frame: 0,
+                ..Default::default()
             },
         ],
         commands: vec!["calibrate".into()],
@@ -1500,4 +1502,235 @@ fn a_secret_the_unit_rewrites_is_replaced_in_place() {
     }
     std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o700)).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Plugin with a family of two members, labelled, that stops unwatched, and a family it is not granted.
+fn cameras() -> Declaration {
+    Declaration {
+        id: "com.yoke.station.acquire".into(),
+        streams: vec![
+            Stream {
+                id: "camera.video".into(),
+                family: true,
+                instances: 2,
+                max_frame: 4 << 20,
+                label: "image/jpeg".into(),
+                stops_unwatched: true,
+                ..Default::default()
+            },
+            Stream {
+                id: "camera.audio".into(),
+                family: true,
+                ..Default::default()
+            },
+        ],
+        capabilities: vec![
+            Capability {
+                name: "stream.video.publish".into(),
+                governs: Object::Stream("camera.video".into()),
+            },
+            Capability {
+                name: "stream.audio.publish".into(),
+                governs: Object::Stream("camera.audio".into()),
+            },
+        ],
+        ..Default::default()
+    }
+}
+
+/// An acceptance granting `camera.video` alone.
+fn cameras_granted() -> pb::RegisterResponse {
+    pb::RegisterResponse {
+        granted: Some(pb::Surface {
+            capabilities: vec!["stream.video.publish".into()],
+            streams: vec!["camera.video".into()],
+            ..Default::default()
+        }),
+        ..accepted()
+    }
+}
+
+fn code_of<T: std::fmt::Debug>(r: Result<T, Error>) -> String {
+    match r {
+        Err(Error::Refusal(r)) => r.code,
+        other => format!("{other:?}"),
+    }
+}
+
+// std: yoke-sdk-rust:the-plugin-library.26
+#[tokio::test]
+async fn a_family_is_declared_and_the_library_says_it_offers_families() {
+    let manifest = cameras().manifest();
+    assert!(
+        manifest.contains("  - id: camera.video\n    max_frame: 4194304\n    family: true\n    instances: 2\n    label: image/jpeg\n    stops_unwatched: true\n"),
+        "the Manifest is\n{manifest}"
+    );
+    assert!(
+        manifest.contains("  - id: camera.audio\n    family: true\ncapabilities:"),
+        "the Manifest is\n{manifest}"
+    );
+    let plain = station().manifest();
+    for key in ["family", "instances", "label", "stops_unwatched"] {
+        assert!(
+            !plain.contains(key),
+            "a stream that is no family says {key}"
+        );
+    }
+    let b = bench(cameras_granted()).await;
+    let _unit = start_with(&cameras(), b.getenv()).await.unwrap();
+    assert!(
+        b.seen(|s| s.registrations[0].families),
+        "the registration does not say the library offers families"
+    );
+}
+
+// std: yoke-sdk-rust:the-plugin-library.27
+#[tokio::test]
+async fn an_offer_is_checked_in_the_cores_order_and_sent() {
+    use yoke_sdk::plugin::{Offer, Offered};
+    let b = bench(cameras_granted()).await;
+    let unit = start_with(&cameras(), b.getenv()).await.unwrap();
+    b.received(|e| matches!(e.payload, Some(pb::envelope::Payload::Session(_))))
+        .await;
+    let first = unit
+        .offer("camera.video", "usb-1-2", Offer::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        first,
+        Offered {
+            stream: "camera.video.usb-1-2".into(),
+            family: "camera.video".into(),
+            key: "usb-1-2".into(),
+            max_frame: 4 << 20,
+            label: "image/jpeg".into(),
+        }
+    );
+    let offer = |max_frame: u64, label: &str| Offer {
+        max_frame,
+        label: label.into(),
+    };
+    for (family, key, o, code) in [
+        ("camera.still", "usb-1", offer(0, ""), "scope.undeclared"),
+        ("camera.audio", "mic-1", offer(0, ""), "scope.withheld"),
+        ("camera.video", "USB_1", offer(0, ""), "stream.member.key"),
+        (
+            "camera.video",
+            "usb-1-2",
+            offer(0, ""),
+            "stream.member.offered",
+        ),
+        (
+            "camera.video",
+            "usb-2",
+            offer((4 << 20) + 1, ""),
+            "stream.member.max_frame",
+        ),
+        (
+            "camera.video",
+            "usb-2",
+            offer(0, "image\tjpeg"),
+            "stream.member.label",
+        ),
+    ] {
+        assert_eq!(
+            code_of(unit.offer(family, key, o).await),
+            code,
+            "offering {family}.{key}"
+        );
+    }
+    let second = unit
+        .offer("camera.video", "usb-2", offer(1 << 20, "video/h264"))
+        .await
+        .unwrap();
+    assert_eq!(
+        (second.max_frame, second.label.as_str()),
+        (1 << 20, "video/h264")
+    );
+    assert_eq!(
+        code_of(unit.offer("camera.video", "usb-3", Offer::default()).await),
+        "stream.family.full"
+    );
+    let offers = |b: &Bench| {
+        b.seen(|s| {
+            s.received
+                .iter()
+                .filter_map(|(_, e)| match &e.payload {
+                    Some(pb::envelope::Payload::Session(pb::SessionMessage {
+                        kind: Some(pb::session_message::Kind::StreamOffer(o)),
+                    })) => Some(o.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while offers(&b).len() < 2 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let sent = offers(&b);
+    assert_eq!(sent.len(), 2, "the Core was sent {sent:?}");
+    assert_eq!(
+        (
+            sent[0].key.as_str(),
+            sent[0].max_frame,
+            sent[0].label.as_str()
+        ),
+        ("usb-1-2", 0, "")
+    );
+    assert_eq!(
+        (
+            sent[1].key.as_str(),
+            sent[1].max_frame,
+            sent[1].label.as_str()
+        ),
+        ("usb-2", 1 << 20, "video/h264")
+    );
+    let names: Vec<_> = unit.offers().into_iter().map(|o| o.stream).collect();
+    assert_eq!(names, ["camera.video.usb-1-2", "camera.video.usb-2"]);
+}
+
+// std: yoke-sdk-rust:the-plugin-library.28
+#[tokio::test]
+async fn a_withdrawal_is_sent_and_ends_the_member() {
+    use pb::control::activate::Transport;
+    use yoke_sdk::plugin::Offer;
+    let b = bench(cameras_granted()).await;
+    let tr = listening(&b);
+    let unit = start_with(&cameras(), b.getenv()).await.unwrap();
+    b.received(|e| matches!(e.payload, Some(pb::envelope::Payload::Session(_))))
+        .await;
+    unit.offer("camera.video", "usb-1", Offer::default())
+        .await
+        .unwrap();
+    b.send(activate(
+        "c-1",
+        "camera.video.usb-1",
+        Transport::Ordered,
+        &tr.ordered,
+    ))
+    .await;
+    acked(&b, "c-1").await;
+    unit.emit("camera.video.usb-1", b"frame".to_vec())
+        .await
+        .unwrap();
+    unit.withdraw("camera.video", "usb-1").await.unwrap();
+    b.received(|e| {
+        matches!(&e.payload, Some(pb::envelope::Payload::Session(pb::SessionMessage {
+            kind: Some(pb::session_message::Kind::StreamWithdraw(w)),
+        })) if w.family == "camera.video" && w.key == "usb-1")
+    })
+    .await;
+    assert_eq!(
+        code_of(unit.emit("camera.video.usb-1", b"late".to_vec()).await),
+        "stream.inactive"
+    );
+    assert_eq!(
+        code_of(unit.withdraw("camera.video", "usb-1").await),
+        "stream.member.unknown"
+    );
+    assert!(unit.offers().is_empty());
+    unit.offer("camera.video", "usb-1", Offer::default())
+        .await
+        .unwrap();
 }

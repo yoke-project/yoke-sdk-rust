@@ -161,3 +161,16 @@
 | **Precondition** | a suite naming `max_frame`, and one naming `max_frame,rewrites` with `CONFORMANCE_SECRET` the path of a secret holding `first` |
 | **Action** | the declaration read for each; then, against the second, `start` and `rewrite` of `token` with `second` |
 | **Expected** | the first declares no `rewrites`; the second needs `secret:token` and rewrites `token`; `rewrite` succeeds and the file holds `second` |
+
+## yoke-sdk-rust:the-harness.13 — a family is declared only where the suite names the feature, and `offer` and `withdraw` reach the library
+
+| Field | Value |
+| --- | --- |
+| **Cites** | specs/42.33 · specs/50.113 · arch/90-sdks/04 §The control protocol |
+| **Level** | L1 |
+| **Method** | test |
+| **Not applicable in** | — |
+| **Label** | blocking |
+| **Precondition** | a suite naming `max_frame,rewrites`, and one naming `max_frame,families` whose Core grants everything |
+| **Action** | the declaration read for each; then, against the second, `start`; `offer` of `one` labelled `text/plain`, of `two` of 2 MiB, of `one` again; `withdraw` of `one`, twice |
+| **Expected** | the first declares no family; the second a family of two members that stops unwatched, governed by a capability; the first offer and the first withdrawal are answered with no refusal, the others `stream.member.max_frame`, `stream.member.offered` and `stream.member.unknown` |

@@ -160,3 +160,16 @@
 | **Precondition** | a channel whose first delivery carries one frame and ends, and which refuses the next two starts `unit.not_running` |
 | **Action** | `follow` of the stream; `next` twice; then `close` |
 | **Expected** | a frame of the first delivery, then a frame of the second, each naming its delivery; the stream started four times, two of them refused; the close answered |
+
+## yoke-sdk-rust:the-interface-library.13 — a member of a family is seen with its label, and started by its name
+
+| Field | Value |
+| --- | --- |
+| **Cites** | specs/70.61 · arch/70-interface-surface/05 §What a channel sees · arch/70-interface-surface/07 §Two acts, and they are not the same one |
+| **Level** | L1 |
+| **Method** | test |
+| **Not applicable in** | — |
+| **Label** | blocking |
+| **Precondition** | a Core whose opening pictures a unit offering `camera.video.usb-1-2`, of the family `camera.video`, labelled `image/jpeg` |
+| **Action** | attach; read the picture; start the member |
+| **Expected** | the picture's unit lists the member with its family and its label; the Core is asked to start the member by its name, as any stream |

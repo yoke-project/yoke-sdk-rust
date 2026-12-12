@@ -513,3 +513,63 @@ async fn the_secret_it_rewrites_is_declared_where_the_suite_names_it_and_rewritt
     assert_eq!(std::fs::read(&path).unwrap(), b"second");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// std: yoke-sdk-rust:the-harness.13
+#[tokio::test]
+async fn a_family_is_declared_where_the_suite_names_it_and_offered_and_withdrawn() {
+    let plain = yoke_plugin_harness::declaration_for("max_frame,rewrites");
+    assert!(!plain.manifest().contains("family"));
+    let named = yoke_plugin_harness::declaration_for("max_frame,families");
+    let family = named
+        .streams
+        .iter()
+        .find(|s| s.family)
+        .expect("a suite naming `families` was described with no family");
+    assert!(family.instances == 2 && family.stops_unwatched);
+    assert!(
+        named
+            .capabilities
+            .iter()
+            .any(|c| matches!(&c.governs, yoke_sdk::plugin::Object::Stream(s) if *s == family.id))
+    );
+    let id = family.id.clone();
+    let granting = |req: &pb::RegisterRequest| pb::RegisterResponse {
+        outcome: pb::register_response::Outcome::Accepted as i32,
+        granted: req.declared.clone(),
+        withheld: Some(pb::Surface::default()),
+        ..restricted(req)
+    };
+    let (mut suite, _) =
+        started_with(granting, &[("CONFORMANCE_FEATURES", "max_frame,families")]).await;
+    suite.directive("start", json!({})).await;
+    for (verb, args, refusal) in [
+        (
+            "offer",
+            json!({"family": id, "key": "one", "label": "text/plain"}),
+            None,
+        ),
+        (
+            "offer",
+            json!({"family": id, "key": "two", "max_frame": 2 << 20}),
+            Some("stream.member.max_frame"),
+        ),
+        (
+            "offer",
+            json!({"family": id, "key": "one"}),
+            Some("stream.member.offered"),
+        ),
+        ("withdraw", json!({"family": id, "key": "one"}), None),
+        (
+            "withdraw",
+            json!({"family": id, "key": "one"}),
+            Some("stream.member.unknown"),
+        ),
+    ] {
+        let (_, result) = suite.directive(verb, args.clone()).await;
+        assert_eq!(
+            result.get("refusal").and_then(|r| r.as_str()),
+            refusal,
+            "{verb} {args} answered {result}"
+        );
+    }
+}
