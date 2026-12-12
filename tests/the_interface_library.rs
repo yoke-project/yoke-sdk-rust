@@ -1053,3 +1053,68 @@ async fn a_followed_stream_is_subscribed_again_when_its_delivery_ends() {
     assert_eq!(starts, 4);
     within("the close", f.close()).await.unwrap();
 }
+
+// std: yoke-sdk-rust:the-interface-library.13
+#[tokio::test]
+async fn a_member_of_a_family_is_seen_with_its_label_and_started_by_its_name() {
+    use pb::request::Operation as Op;
+    use pb::response::Answer;
+    let dir = fresh_dir();
+    let member = pb::OfferedStream {
+        stream: "camera.video.usb-1-2".into(),
+        family: "camera.video".into(),
+        label: "image/jpeg".into(),
+    };
+    let mut record = unit_record("acquire");
+    if let Some(pb::record::Subject::Unit(u)) = record.subject.as_mut() {
+        u.observed = Some(pb::unit_record::Observed {
+            offered: vec![member.clone()],
+            ..Default::default()
+        });
+    }
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let c = core(move |mut a: Attached| {
+        let record = record.clone();
+        let seen = seen.clone();
+        tokio::spawn(async move {
+            let _ = a.out.send(Ok(opening("standing", 1, vec![record]))).await;
+            while let Some(Seen::Frame(f)) = a.requests.recv().await {
+                let Some(r) = request_of(&f) else { continue };
+                let reply = match r.operation.as_ref().unwrap() {
+                    Op::StreamStart(s) => {
+                        seen.lock().unwrap().push(s.stream.clone());
+                        Answer::StreamStart(pb::Acknowledged {
+                            outcome: pb::acknowledged::Outcome::Done as i32,
+                            line: String::new(),
+                        })
+                    }
+                    _ => continue,
+                };
+                let _ = a.out.send(Ok(answer(&f.call, reply))).await;
+            }
+        });
+    });
+    let attached = within(
+        "the attachment",
+        Attachment::attach(&serve(&c, &dir), Options::new()),
+    )
+    .await
+    .unwrap();
+    let offered: Vec<_> = attached
+        .picture
+        .records
+        .iter()
+        .filter_map(|r| match &r.subject {
+            Some(pb::record::Subject::Unit(u)) => u.observed.as_ref(),
+            _ => None,
+        })
+        .flat_map(|o| o.offered.clone())
+        .collect();
+    assert_eq!(offered, vec![member.clone()]);
+    attached
+        .start_stream("acquire", &member.stream)
+        .await
+        .unwrap();
+    assert_eq!(*asked.lock().unwrap(), vec![member.stream.clone()]);
+}

@@ -1246,9 +1246,9 @@ dependencies = [
 
 [[package]]
 name = "yoke-proto"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0ffcd292b3a164167192fcd1cc32fe4079d47d9ad3da9489630afe9c470372d"
+checksum = "c1af6468652a18da72284dc62727b6219452ace6b1cd55816ae0f7c62319a3a0"
 dependencies = [
  "prost",
  "prost-types",

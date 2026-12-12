@@ -36,6 +36,20 @@ pub fn declaration_for(features: &str) -> Declaration {
         d.needs.push("secret:token".into());
         d.rewrites = vec!["token".into()];
     }
+    // With `families`, a family of two members that stops when nobody receives it.
+    if named("families") {
+        d.streams.push(Stream {
+            id: "conformance.fam".into(),
+            family: true,
+            instances: 2,
+            stops_unwatched: true,
+            ..Default::default()
+        });
+        d.capabilities.push(Capability {
+            name: "stream.fam.publish".into(),
+            governs: Object::Stream("conformance.fam".into()),
+        });
+    }
     if !named("max_frame") {
         d.streams.retain(|s| s.id != "conformance.large");
         d.capabilities
@@ -251,6 +265,8 @@ async fn act(
         "answer",
         "fail",
         "rewrite",
+        "offer",
+        "withdraw",
     ];
     let Some(unit) = state.lock().unwrap().unit.clone() else {
         if known.contains(&verb) {
@@ -307,6 +323,17 @@ async fn act(
             unit.fail(&arg("about"), &arg("code"), &arg("message"))
                 .await
         }
+        // A member of a family, with the largest frame and the label the suite names, if it names them.
+        "offer" => {
+            let offer = yoke_sdk::plugin::Offer {
+                max_frame: d["args"]["max_frame"].as_u64().unwrap_or(0),
+                label: arg("label"),
+            };
+            unit.offer(&arg("family"), &arg("key"), offer)
+                .await
+                .map(|_| ())
+        }
+        "withdraw" => unit.withdraw(&arg("family"), &arg("key")).await,
         // The secret the suite placed, at the path the Core resolved for it.
         "rewrite" => match getenv("CONFORMANCE_SECRET") {
             Some(path) if arg("secret") == "token" => {
